@@ -1,16 +1,46 @@
 [sqlfluff]
-dialect = databricks
+dialect = sparksql
 templater = raw
-max_line_length = 120
+sql_file_exts = .sql,.sql.j2,.dml,.ddl
+max_line_length = 100
+indent_unit = space
+indented_joins = False
+indented_ctes = False
+indented_using_on = True
 
-# Lenient mode - only major formatting issues
+[sqlfluff:indentation]
+tab_space_size = 2
+indent_unit = space
+
+[sqlfluff:layout:type:comma]
+line_position = trailing
+
+# Exclude capitalisation rules to prevent unwanted changes
 [sqlfluff:rules]
-# Enforce basic spacing
-L001.enable = True  # Unnecessary trailing whitespace
-L003.enable = True  # Indentation not consistent
-L006.enable = True  # Missing whitespace
-L019.enable = True  # Commas should be trailing
+exclude_rules = capitalisation.keywords,capitalisation.identifiers
 
-# Disable stricter rules for lenient approach
-L010.enable = False  # Capitalization
-L014.enable = False  # Unquoted identifiers
+# Only allow these specific rules to auto-fix
+[sqlfluff:rules:fix]
+# Leave empty or add specific rules you want to auto-fix
+# If empty, it will still fix layout/indentation issues
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = upper
+
+[sqlfluff:rules:capitalisation.literals]
+capitalisation_policy = upper
+
+[sqlfluff:rules:ambiguous.column_references]
+group_by_and_order_by_style = consistent
+
+[sqlfluff:rules:aliasing.table]
+aliasing = explicit
+
+[sqlfluff:rules:aliasing.column]
+aliasing = explicit
+
+[sqlfluff:rules:aliasing.expression]
+allow_scalar = False
+
+[sqlfluff:rules:convention.select_trailing_comma]
+select_clause_trailing_comma = forbid
