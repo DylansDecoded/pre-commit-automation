@@ -1,0 +1,46 @@
+# mise.toml
+min_version = "2024.0.0"
+
+
+python = "3.10"
+
+[env]
+
+SHARED_SCRIPTS_REPO = "https://github.com/cof-sandbox/pre-commit-automation.git"
+SHARED_SCRIPTS_REF = "main"
+
+[
+hooks
+]
+enter = "mise run setup"
+
+[tasks.setup]
+description = "Bootstrap pre-commit from shared config"
+run = [
+  "pip install pre-commit ruff sqlfluff",
+  "mise run sync-config",
+  "pre-commit install --install-hooks",
+]
+
+[tasks.sync-config]
+description = "Pull latest shared linting configs"
+run = """
+TMPDIR=$(mktemp -d)
+git clone --depth 1 --branch $SHARED_SCRIPTS_REF $SHARED_SCRIPTS_REPO "$TMPDIR"
+cp "$TMPDIR/.pre-commit-config.yaml" .pre-commit-config.yaml
+cp "$TMPDIR/ruff.toml" ruff.toml
+cp "$TMPDIR/.sqlfluff" .sqlfluff
+rm -rf "$TMPDIR"
+echo "Configs synced from shared_scripts ($SHARED_SCRIPTS_REF)"
+"""
+
+
+[tasks.lint]
+
+description = "Run all pre-commit hooks"
+run = "pre-commit run --all-files"
+
+[tasks.update-config]
+description = "Update shared configs to latest"
+depends = ["sync-config"]
+run = "pre-commit clean && pre-commit install --install-hooks"

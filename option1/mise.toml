@@ -1,0 +1,23 @@
+# mise.toml
+
+[tools]
+python = "3.10" # This will need to match the uv or pipfile version
+
+[env]
+_.python.venv = { path = ".venv", create = true }
+
+[hooks]
+postinstall = "pip install pipenv && pipenv install --dev"
+enter = "pre-commit install --install-hooks 2>/dev/null || true"
+
+[tasks.setup]
+description = "Full environment setup (idempotent)"
+run = [
+  "pip install pipenv",
+  "pipenv install --dev",
+  "pre-commit install --install-hooks",
+]
+
+[tasks.lint]
+description = "Run all pre-commit hooks"
+run = "pre-commit run --all-files"

@@ -1,7 +1,5 @@
 # ruff.toml
 
-# Ruff configuration for lenient, auto-fixing Python linting and formatting
-
 [lint]
 # Select rule categories - lenient mode focusing on major errors
 select = [
