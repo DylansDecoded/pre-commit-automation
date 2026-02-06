@@ -145,8 +145,8 @@ To pin a consumer repo to a specific version of the shared configs, change `shar
 
 ```toml
 [vars]
-shared_scripts_repo = "https://github.com/DylansDecoded/pre-commit-automation.git"
-shared_ref = "v1.0.0"  # pin to a tag instead of "main"
+shared_scripts_repo = "https://github.com/cof-sandbox/dfs_shared_scripts.git"
+shared_ref = "main"
 ```
 
 ## File Structure
