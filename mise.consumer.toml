@@ -1,0 +1,320 @@
+# -------------------------------------------------------------------
+# mise.toml — Drop this into any repository to auto-bootstrap
+#              pre-commit with shared linting configs.
+#
+# Rename this file to `mise.toml` in your repo root.
+#
+# What happens when a developer `cd`s into the repo:
+#   1. mise detects the Python version from their Pipfile, pyproject.toml,
+#      uv.lock, or .python-version — and installs it if missing
+#   2. Shared config files are pulled from the pre-commit-automation repo
+#   3. pre-commit, ruff, sqlfluff are installed via uv or pipenv (auto-detected)
+#   4. Git hooks are wired up
+#
+# No scripts to chmod. No manual pip/pipenv install. Just `cd` and go.
+#
+# Prerequisites (one-time):
+#   brew install mise
+#   echo 'eval "$(mise activate zsh)"' >> ~/.zshrc
+# -------------------------------------------------------------------
+min_version = "2024.0.0"
+
+# -------------------------------------------------------------------
+# [vars] — Shared configuration values
+#
+# SHARED_SCRIPTS_REPO: git URL of your shared pre-commit config repo
+# SHARED_REF:          branch or tag to pull from (pin with e.g. "v1.0.0")
+# -------------------------------------------------------------------
+[vars]
+shared_scripts_repo = "https://github.com/cof-sandbox/dfs_shared_scripts.git"
+shared_ref = "main"
+
+# -------------------------------------------------------------------
+# [hooks] — Automatic bootstrap on directory entry
+#
+# The `enter` hook fires once per shell session when you cd into the
+# project. It checks for a marker file to avoid re-running on every cd.
+# -------------------------------------------------------------------
+[hooks]
+enter = """
+if [ ! -f .mise-setup-done ] || [ "$(find .mise-setup-done -mmin +1440 2>/dev/null)" ]; then
+  echo ""
+  echo "[mise] First-time setup detected. Running: mise run setup"
+  echo "[mise] This installs pre-commit hooks and syncs shared lint configs."
+  echo ""
+  mise run setup
+fi
+"""
+
+# ===================================================================
+#  TASKS — all logic lives here, no external scripts needed
+# ===================================================================
+
+# -------------------------------------------------------------------
+# detect-python: Reads the required Python version from whatever
+# package manager files exist in the repo.
+#
+# Priority: .python-version > pyproject.toml > uv.lock > Pipfile > 3.10
+# -------------------------------------------------------------------
+[tasks.detect-python]
+description = "Detect Python version and package manager from project files"
+run = """
+FALLBACK="3.10"
+VERSION=""
+PKG_MGR="unknown"
+
+# 1. .python-version (uv pin / pyenv convention)
+if [ -f .python-version ]; then
+  VERSION=$(head -1 .python-version | tr -d '[:space:]' | grep -oE '[0-9]+\\.[0-9]+' || true)
+  if [ -n "$VERSION" ]; then
+    echo "DETECTED .python-version -> $VERSION" >&2
+  fi
+fi
+
+# 2. pyproject.toml (PEP 621 / uv)
+#    requires-python = ">=3.12"
+if [ -z "$VERSION" ] && [ -f pyproject.toml ]; then
+  VERSION=$(grep -E '^\\s*requires-python\\s*=' pyproject.toml 2>/dev/null \
+    | head -1 | grep -oE '[0-9]+\\.[0-9]+' || true)
+  if [ -n "$VERSION" ]; then
+    echo "DETECTED pyproject.toml requires-python -> $VERSION" >&2
+  fi
+fi
+
+# 3. uv.lock (top-level requires-python)
+#    requires-python = ">=3.12"
+if [ -z "$VERSION" ] && [ -f uv.lock ]; then
+  VERSION=$(grep -E '^\\s*requires-python\\s*=' uv.lock 2>/dev/null \
+    | head -1 | grep -oE '[0-9]+\\.[0-9]+' || true)
+  if [ -n "$VERSION" ]; then
+    echo "DETECTED uv.lock requires-python -> $VERSION" >&2
+  fi
+fi
+
+# 4. Pipfile
+#    [requires]
+#    python_version = "3.10"
+#    python_full_version = "3.10.12"
+if [ -z "$VERSION" ] && [ -f Pipfile ]; then
+  VERSION=$(grep -E '^\\s*python_version\\s*=' Pipfile 2>/dev/null \
+    | head -1 | grep -oE '[0-9]+\\.[0-9]+' || true)
+  if [ -z "$VERSION" ]; then
+    VERSION=$(grep -E '^\\s*python_full_version\\s*=' Pipfile 2>/dev/null \
+      | head -1 | grep -oE '[0-9]+\\.[0-9]+' || true)
+  fi
+  if [ -n "$VERSION" ]; then
+    echo "DETECTED Pipfile -> $VERSION" >&2
+  fi
+fi
+
+# 5. Fallback
+if [ -z "$VERSION" ]; then
+  VERSION="$FALLBACK"
+  echo "WARNING No Python version file found, using fallback $FALLBACK" >&2
+fi
+
+# Detect package manager
+if [ -f uv.lock ]; then
+  PKG_MGR="uv"
+elif [ -f Pipfile ]; then
+  PKG_MGR="pipenv"
+elif [ -f pyproject.toml ]; then
+  PKG_MGR="uv"
+fi
+
+echo "PYTHON_VERSION=$VERSION"
+echo "PACKAGE_MANAGER=$PKG_MGR"
+"""
+
+# -------------------------------------------------------------------
+# ensure-python: Installs the detected Python version via mise
+# if it isn't already present.
+# -------------------------------------------------------------------
+[tasks.ensure-python]
+description = "Install the required Python version via mise"
+depends = ["detect-python"]
+run = """
+# Parse output from detect-python
+DETECTED=$(mise run detect-python 2>/dev/null)
+PYTHON_VERSION=$(echo "$DETECTED" | grep PYTHON_VERSION | cut -d= -f2)
+
+echo "[setup] Ensuring Python $PYTHON_VERSION is installed..."
+
+if mise ls python 2>/dev/null | grep -q "$PYTHON_VERSION"; then
+  echo "[setup] Python $PYTHON_VERSION already installed."
+else
+  echo "[setup] Installing Python $PYTHON_VERSION via mise..."
+  mise use "python@${PYTHON_VERSION}"
+fi
+"""
+
+# -------------------------------------------------------------------
+# sync-config: Pulls the latest shared config files from the
+# pre-commit-automation repo.
+# -------------------------------------------------------------------
+[tasks.sync-config]
+description = "Pull shared lint configs (.pre-commit-config.yaml, ruff.toml, .sqlfluff)"
+run = """
+REPO="{{vars.shared_scripts_repo}}"
+REF="{{vars.shared_ref}}"
+TMPDIR=$(mktemp -d)
+
+echo "[setup] Syncing shared configs from $REF..."
+
+if git clone --depth 1 --branch "$REF" "$REPO" "$TMPDIR" 2>/dev/null; then
+  for cfg in .pre-commit-config.yaml ruff.toml .sqlfluff; do
+    if [ -f "$TMPDIR/$cfg" ]; then
+      cp "$TMPDIR/$cfg" "./$cfg"
+      echo "[setup] Synced $cfg"
+    else
+      echo "[setup] WARNING: $cfg not found in shared repo, skipping."
+    fi
+  done
+  rm -rf "$TMPDIR"
+else
+  rm -rf "$TMPDIR"
+  echo "[setup] WARNING: Could not clone shared config repo."
+  echo "[setup] Using existing local configs (if present)."
+fi
+"""
+
+# -------------------------------------------------------------------
+# install-tools: Installs pre-commit + linters using the detected
+# package manager (uv or pipenv). Falls back to plain pip.
+# -------------------------------------------------------------------
+[tasks.install-tools]
+description = "Install pre-commit, ruff, sqlfluff via the detected package manager"
+run = """
+DETECTED=$(mise run detect-python 2>/dev/null)
+PKG_MGR=$(echo "$DETECTED" | grep PACKAGE_MANAGER | cut -d= -f2)
+
+echo "[setup] Installing tools via $PKG_MGR..."
+
+case "$PKG_MGR" in
+  uv)
+    if ! command -v uv >/dev/null 2>&1; then
+      echo "[setup] Installing uv..."
+      pip install uv 2>/dev/null || pip3 install uv
+    fi
+    if [ -f pyproject.toml ]; then
+      echo "[setup] Running uv sync..."
+      uv sync 2>/dev/null || true
+    fi
+    # Ensure pre-commit is available
+    if ! uv run pre-commit --version >/dev/null 2>&1; then
+      echo "[setup] Adding pre-commit as dev dependency..."
+      uv add --dev pre-commit 2>/dev/null || true
+    fi
+    echo "[setup] Installing git hooks..."
+    uv run pre-commit install --install-hooks
+    ;;
+
+  pipenv)
+    if ! command -v pipenv >/dev/null 2>&1; then
+      echo "[setup] Installing pipenv..."
+      pip install pipenv 2>/dev/null || pip3 install pipenv
+    fi
+    echo "[setup] Running pipenv install --dev..."
+    pipenv install --dev 2>/dev/null || true
+    # Ensure pre-commit/ruff/sqlfluff are dev deps
+    for pkg in pre-commit ruff sqlfluff; do
+      if ! pipenv run "$pkg" --version >/dev/null 2>&1; then
+        echo "[setup] Adding $pkg as dev dependency..."
+        pipenv install --dev "$pkg" 2>/dev/null || true
+      fi
+    done
+    echo "[setup] Installing git hooks..."
+    pipenv run pre-commit install --install-hooks
+    ;;
+
+  *)
+    echo "[setup] No uv/pipenv detected. Using pip in a venv..."
+    if [ ! -d .venv ]; then
+      python3 -m venv .venv
+    fi
+    . .venv/bin/activate
+    pip install --quiet pre-commit ruff sqlfluff
+    pre-commit install --install-hooks
+    ;;
+esac
+"""
+
+# -------------------------------------------------------------------
+# setup: The main orchestrator. Detects, installs, syncs, wires.
+# This is what `mise run setup` calls (and the enter hook triggers).
+# -------------------------------------------------------------------
+[tasks.setup]
+description = "Full pre-commit bootstrap: detect python, sync configs, install tools"
+depends = ["ensure-python", "sync-config"]
+run = """
+mise run install-tools
+
+# Write marker so the enter hook doesn't re-run every cd
+date -u +"%Y-%m-%dT%H:%M:%SZ" > .mise-setup-done
+
+# Ensure marker is gitignored
+if [ -f .gitignore ]; then
+  grep -q '.mise-setup-done' .gitignore 2>/dev/null || echo '.mise-setup-done' >> .gitignore
+else
+  echo '.mise-setup-done' > .gitignore
+fi
+
+echo ""
+echo "========================================="
+echo " Pre-commit setup complete!"
+echo "========================================="
+echo ""
+echo " Run 'mise run lint' to check all files."
+echo " Hooks will auto-run on every git commit."
+echo ""
+"""
+
+# -------------------------------------------------------------------
+# Convenience tasks
+# -------------------------------------------------------------------
+[tasks.lint]
+description = "Run all pre-commit hooks on every file"
+run = """
+DETECTED=$(mise run detect-python 2>/dev/null)
+PKG_MGR=$(echo "$DETECTED" | grep PACKAGE_MANAGER | cut -d= -f2)
+
+case "$PKG_MGR" in
+  uv)      uv run pre-commit run --all-files ;;
+  pipenv)  pipenv run pre-commit run --all-files ;;
+  *)       pre-commit run --all-files ;;
+esac
+"""
+
+[tasks.update-config]
+description = "Pull latest shared configs and reinstall hooks"
+run = """
+mise run sync-config
+
+DETECTED=$(mise run detect-python 2>/dev/null)
+PKG_MGR=$(echo "$DETECTED" | grep PACKAGE_MANAGER | cut -d= -f2)
+
+echo "[update] Cleaning pre-commit cache and reinstalling hooks..."
+case "$PKG_MGR" in
+  uv)      uv run pre-commit clean && uv run pre-commit install --install-hooks ;;
+  pipenv)  pipenv run pre-commit clean && pipenv run pre-commit install --install-hooks ;;
+  *)       pre-commit clean && pre-commit install --install-hooks ;;
+esac
+
+echo "[update] Done. Configs are now at the latest version."
+"""
+
+[tasks.check-python]
+description = "Show detected Python version and package manager"
+run = """
+mise run detect-python
+
+echo ""
+echo "Project files found:"
+for f in .python-version pyproject.toml uv.lock Pipfile; do
+  if [ -f "$f" ]; then
+    echo "  $f (found)"
+  else
+    echo "  $f (not found)"
+  fi
+done
+"""

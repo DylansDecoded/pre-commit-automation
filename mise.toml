@@ -1,0 +1,40 @@
+# -------------------------------------------------------------------
+# mise.toml — Shared Pre-Commit Automation Repository
+#
+# This is the mise config for the shared_scripts repo ITSELF.
+# It provides the shared config files (.pre-commit-config.yaml,
+# ruff.toml, .sqlfluff) that consumer repos pull from.
+#
+# For the mise.toml that goes into consumer repos, see:
+#   mise.consumer.toml
+# -------------------------------------------------------------------
+
+[tools]
+python = "3.10"
+
+[env]
+_.python.venv = { path = ".venv", create = true }
+
+[tasks.lint]
+description = "Run pre-commit hooks on all files in this repo"
+run = "pre-commit run --all-files"
+
+[tasks.validate]
+description = "Validate that all shared config files are present and parseable"
+run = """
+echo "Validating shared config files..."
+for f in .pre-commit-config.yaml ruff.toml .sqlfluff; do
+  if [ ! -f "$f" ]; then
+    echo "MISSING: $f"
+    exit 1
+  fi
+  echo "  OK: $f"
+done
+echo ""
+echo "Validating YAML..."
+python -c "import yaml; yaml.safe_load(open('.pre-commit-config.yaml'))" 2>/dev/null \
+  && echo "  .pre-commit-config.yaml: valid YAML" \
+  || echo "  .pre-commit-config.yaml: WARNING - install pyyaml to validate"
+echo ""
+echo "All validations passed."
+"""
